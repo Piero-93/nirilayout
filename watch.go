@@ -44,6 +44,8 @@ type niriOutput struct {
 // its presence matters for watch mode; the scale is what the identify overlay
 // reports, since it is the number the user writes in their layout file.
 type niriLogical struct {
+	X     int     `json:"x"`
+	Y     int     `json:"y"`
 	Scale float64 `json:"scale"`
 }
 
@@ -198,6 +200,7 @@ func recoverScreen(configDir string, layouts []Layout, fallback string) {
 		return
 	}
 	log.Printf("nirilayout: no active output — applied safe layout %q", safe.Name)
+	runApplyHook(safe)
 }
 
 // pollLoop fires the trigger on a fixed interval, independent of niri events.

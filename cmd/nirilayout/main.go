@@ -107,7 +107,13 @@ func main() {
 		nirilayout.Run(app, layouts, index, err)
 	})
 
-	if code := app.Run(nil); code > 0 {
+	code := app.Run(nil)
+
+	// The picker is gone: now wait for niri to apply the chosen layout and run
+	// its on-apply hook, if it has one.
+	nirilayout.RunPendingApplyHook()
+
+	if code > 0 {
 		os.Exit(code)
 	}
 }

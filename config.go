@@ -125,6 +125,8 @@ func CurrentLayoutPath(configDir string, layouts []Layout) string {
 // SetCurrentLayout writes the given layout as the active one, aborting the
 // process with log.Fatal on any error. It is the GUI entry point, where a
 // failure to switch layouts is unrecoverable and should stop the program.
+// The layout's on-apply hook is left pending: main runs it with
+// RunPendingApplyHook once the window is closed.
 //
 // The watch daemon must keep running past a transient error, so it calls
 // WriteLayout (the non-fatal variant) directly.
@@ -132,15 +134,20 @@ func SetCurrentLayout(layout Layout) {
 	if err := WriteLayout(layout); err != nil {
 		log.Fatal(err)
 	}
+	pendingApply = &layout
 }
 
-// WriteLayout writes the selected layout's contents into nirilayout.kdl as a
-// regular file, atomically (temp file + rename), and returns any error instead
-// of aborting. This used to create a symlink, but some setups (e.g. noctalia)
-// manage nirilayout.kdl as a regular file and never followed a symlink swap, so
-// switching layouts did nothing. A plain copy works for every setup: niri's
-// `include` reads the contents either way, and CurrentLayoutPath matches the
-// active layout by contents.
+// WriteLayout runs the on-leave hook of the active layout, then writes the
+// selected layout's contents into nirilayout.kdl as a regular file, atomically
+// (temp file + rename), and returns any error instead of aborting. This used
+// to create a symlink, but some setups (e.g. noctalia) manage nirilayout.kdl
+// as a regular file and never followed a symlink swap, so switching layouts did
+// nothing. A plain copy works for every setup: niri's `include` reads the
+// contents either way, and CurrentLayoutPath matches the active layout by
+// contents.
+//
+// The new layout's on-apply hook is not run here: it has to wait for niri to
+// reload, which the caller decides how to do (see runApplyHook).
 func WriteLayout(layout Layout) error {
 	configDir, err := GetNiriConfigDir()
 	if err != nil {
@@ -151,6 +158,8 @@ func WriteLayout(layout Layout) error {
 	if err != nil {
 		return err
 	}
+
+	runLeaveHook(configDir)
 
 	temp := filepath.Join(configDir, fmt.Sprintf("nirilayout-%d.kdl", unix.Getpid()))
 
@@ -172,6 +181,11 @@ type Layout struct {
 	Shortcuts    []string          `kdl:"shortcut"`
 	DefaultStyle outputStyleConfig `kdl:"style"`
 	Outputs      []*Output         `kdl:"output,multiple"`
+
+	// OnApply and OnLeave are shell commands run when this layout becomes
+	// active and when another one replaces it (see hooks.go).
+	OnApply string `kdl:"on-apply"`
+	OnLeave string `kdl:"on-leave"`
 
 	// Unavailable marks a layout that enables an output niri does not currently
 	// see, with MissingOutputs naming those outputs. Both are filled in by

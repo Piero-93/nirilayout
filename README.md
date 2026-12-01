@@ -15,8 +15,9 @@ frequently.
 > by Caleb Chan. The original repo hasn't been updated in a while, so I'm
 > keeping it going here. Compared to the original it adds
 > [watch mode](#automatic-recovery-watch-mode),
-> [monitor identification](#identify-your-monitors) and
-> [translations](#localization).
+> [monitor identification](#identify-your-monitors),
+> [commands run when a layout changes](#optional-run-commands-when-a-layout-changes)
+> and [translations](#localization).
 
 ![nirilayout screenshot](screenshot.png)
 
@@ -113,6 +114,14 @@ Global options, outside of any `output` block, apply to the layout as a whole.
     - `hide-details=<true|false>`: whether to hide the output mode and scale in
       labels (default: false)
     - `line-spacing=<number>`: line spacing for output labels, pixels (default: 4)
+- **`//! on-apply "<command>"`**: A shell command to run once this layout is
+  active. nirilayout waits for niri to turn the layout's outputs on, at their
+  positions (up to 5 seconds), then starts the command in the background, so it
+  keeps running after the switcher closes. See [Run commands when a layout
+  changes](#optional-run-commands-when-a-layout-changes).
+- **`//! on-leave "<command>"`**: A shell command to run when another layout
+  replaces this one, before the new layout is written. nirilayout waits for it
+  to finish (up to 5 seconds).
 
 #### Per-output configuration
 
@@ -285,6 +294,52 @@ rather than dimming or hiding layouts that may well be fine.
 
 Style the dimmed entries with `button.unavailable` and `label.missing-outputs`
 in your custom CSS. See [Configure custom CSS](#optional-configure-custom-css).
+
+### Optional: Run commands when a layout changes
+
+Some layouts need more than an output configuration. niri cannot mirror one
+output onto another, for example, so a "mirrored" layout only turns both
+outputs on and leaves the copy to a tool like
+[wl-mirror](https://github.com/Ferdi265/wl-mirror). The `on-apply` and
+`on-leave` options start and stop such a tool together with the layout:
+
+```kdl
+//! name "Mirrored"
+//! on-apply "~/.config/niri/mirror.sh start"
+//! on-leave "~/.config/niri/mirror.sh stop"
+
+output "eDP-1" {
+    mode "1920x1080@60.05"
+    position x=0 y=0
+}
+
+output "HDMI-A-2" {
+    mode "1920x1080@60.0"
+    position x=10000 y=0
+}
+```
+
+The external output sits far from the laptop panel, so the pointer cannot
+wander onto it and disappear behind the mirror. The switcher preview still draws
+the two side by side: wide gaps between outputs are shrunk to a thin one, which
+keeps them recognizable while showing that they are not adjacent.
+
+When you switch layouts, nirilayout:
+
+1. runs the `on-leave` command of the active layout and waits for it to finish
+   (at most 5 seconds);
+2. writes the new layout, which niri reloads;
+3. waits until niri shows every output of the new layout on, at the position
+   the layout gives it (at most 5 seconds), so the command sees the new
+   arrangement and not the previous one;
+4. starts the `on-apply` command in the background, detached: it keeps running
+   after the switcher has closed.
+
+Commands run with `sh -c`, so `~`, pipes and arguments work as in a shell.
+Selecting the layout that is already active runs both commands again, which
+restarts whatever `on-apply` started. [Watch mode](#automatic-recovery-watch-mode)
+runs them too when it applies a safe layout, so a mirror is closed when the
+monitor it was shown on goes away.
 
 ## Automatic recovery (watch mode)
 

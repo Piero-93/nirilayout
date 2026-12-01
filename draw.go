@@ -104,8 +104,87 @@ func placeOutputs(outputs []*Output) []placedOutput {
 	return placed
 }
 
+// previewGapFraction caps the empty space the preview keeps between two
+// outputs that do not touch, as a fraction of the smallest output's size on
+// that axis. A wider gap is drawn at this size instead.
+const previewGapFraction = 8
+
+// compactGaps rearranges placed outputs for the preview only: it moves the
+// arrangement to the origin and shrinks every empty gap between outputs down
+// to a small fixed size. Outputs placed far apart on purpose (a mirrored
+// layout keeps the external monitor at x=10000 so the pointer cannot reach it)
+// would otherwise be drawn as two specks at opposite ends of the preview. The
+// gap stays visible, so the preview still shows the outputs are not adjacent.
+func compactGaps(placed []placedOutput) []placedOutput {
+	if len(placed) == 0 {
+		return placed
+	}
+
+	minW, minH := placed[0].wp, placed[0].hp
+	for _, p := range placed {
+		minW = min(minW, p.wp)
+		minH = min(minH, p.hp)
+	}
+
+	xs := make([][2]int, len(placed))
+	ys := make([][2]int, len(placed))
+	for i, p := range placed {
+		xs[i] = [2]int{p.xp, p.xp + p.wp}
+		ys[i] = [2]int{p.yp, p.yp + p.hp}
+	}
+	mapX := compactAxis(xs, max(minW/previewGapFraction, 1))
+	mapY := compactAxis(ys, max(minH/previewGapFraction, 1))
+
+	out := make([]placedOutput, len(placed))
+	for i, p := range placed {
+		p.xp = mapX(p.xp)
+		p.yp = mapY(p.yp)
+		out[i] = p
+	}
+	return out
+}
+
+// compactAxis takes the spans [start, end) the outputs cover on one axis and
+// returns a function mapping a span start to its compacted coordinate:
+// overlapping or touching spans are merged into runs, the first run starts at
+// 0, and the gap before every other run is at most maxGap.
+func compactAxis(spans [][2]int, maxGap int) func(int) int {
+	sorted := slices.Clone(spans)
+	slices.SortFunc(sorted, func(a, b [2]int) int { return a[0] - b[0] })
+
+	type run struct{ start, end, shift int }
+	var runs []run
+	for _, s := range sorted {
+		if n := len(runs); n > 0 && s[0] <= runs[n-1].end {
+			runs[n-1].end = max(runs[n-1].end, s[1])
+			continue
+		}
+		runs = append(runs, run{start: s[0], end: s[1]})
+	}
+
+	// shift is what gets subtracted from every coordinate inside the run.
+	newEnd := 0
+	for i := range runs {
+		newStart := 0
+		if i > 0 {
+			newStart = newEnd + min(runs[i].start-runs[i-1].end, maxGap)
+		}
+		runs[i].shift = runs[i].start - newStart
+		newEnd = newStart + (runs[i].end - runs[i].start)
+	}
+
+	return func(v int) int {
+		for i := len(runs) - 1; i >= 0; i-- {
+			if v >= runs[i].start {
+				return v - runs[i].shift
+			}
+		}
+		return v - runs[0].shift
+	}
+}
+
 func drawLayout(layout Layout) *gtk.DrawingArea {
-	outputs := placeOutputs(layout.Outputs)
+	outputs := compactGaps(placeOutputs(layout.Outputs))
 
 	da := gtk.NewDrawingArea()
 	layoutWidth := float64(drawingSize)
