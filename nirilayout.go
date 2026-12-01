@@ -16,7 +16,7 @@ import (
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
 )
 
-const version = `nirilayout v0.4.0`
+const version = `nirilayout v0.5.0`
 
 //go:embed style.css
 var appStylesheet string
@@ -208,11 +208,15 @@ func Run(app *gtk.Application, layouts []Layout, startIndex int, err error) {
 				if text == shortcut {
 					SetCurrentLayout(layout)
 					app.Quit()
+					return
 				}
 			}
+			// Without the returns, a text matching more than one layout
+			// would apply each in turn, running hooks for all of them.
 			if text == layout.Name {
 				SetCurrentLayout(layout)
 				quit()
+				return
 			}
 		}
 	})
