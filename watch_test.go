@@ -111,3 +111,144 @@ func TestPickSafeLayout_ExplicitFallback(t *testing.T) {
 		}
 	})
 }
+
+// Fixtures for decide: the laptop panel alone, both outputs on, and the
+// external monitor unplugged while a layout kept the panel off (black screen).
+const (
+	laptopOnly   = `{"eDP-1":{"logical":{"x":0,"y":0}}}`
+	bothOn       = `{"eDP-1":{"logical":{"x":0,"y":0}},"HDMI-A-2":{"logical":{"x":1920,"y":0}}}`
+	panelOffOnly = `{"eDP-1":{"logical":null}}`
+)
+
+// mirroredLayout is a dual layout with hooks, like the user's "Laptop Mirrored".
+func mirroredLayout() Layout {
+	return Layout{
+		Name: "Laptop Mirrored", Path: "/mirrored", OnApply: "mirror start", OnLeave: "mirror stop",
+		Outputs: []*Output{{Name: "eDP-1"}, {Name: "HDMI-A-2"}},
+	}
+}
+
+func TestDecide_RecoverThenRestore(t *testing.T) {
+	layouts := testLayouts()
+	var s watchState
+
+	// External Only is active, then the external monitor is unplugged.
+	if a := s.decide(layouts, "/ext_only", outputsFromJSON(t, bothOn), ""); a.kind != watchNone {
+		t.Fatalf("first check: got %v, want none", a.kind)
+	}
+	a := s.decide(layouts, "/ext_only", outputsFromJSON(t, panelOffOnly), "")
+	if a.kind != watchRecover || a.layout.Name != "Laptop Only" {
+		t.Fatalf("unplug: got (%v, %q), want recover to Laptop Only", a.kind, a.layout.Name)
+	}
+
+	// Laptop Only is now written and the panel is on; nothing to do yet.
+	if a := s.decide(layouts, "/laptop_only", outputsFromJSON(t, laptopOnly), ""); a.kind != watchNone {
+		t.Fatalf("after recovery: got %v, want none", a.kind)
+	}
+
+	// The monitor comes back: External Only is restored, once.
+	a = s.decide(layouts, "/laptop_only", outputsFromJSON(t, bothOn), "")
+	if a.kind != watchRestore || a.layout.Name != "External Only" {
+		t.Fatalf("replug: got (%v, %q), want restore of External Only", a.kind, a.layout.Name)
+	}
+	if a := s.decide(layouts, "/ext_only", outputsFromJSON(t, bothOn), ""); a.kind != watchNone {
+		t.Fatalf("after restore: got %v, want none", a.kind)
+	}
+}
+
+func TestDecide_BootWithoutMonitorRestoresLater(t *testing.T) {
+	layouts := testLayouts()
+	var s watchState
+
+	// First check ever, with the panel off and the monitor missing.
+	a := s.decide(layouts, "/ext_only", outputsFromJSON(t, panelOffOnly), "")
+	if a.kind != watchRecover {
+		t.Fatalf("boot: got %v, want recover", a.kind)
+	}
+	s.decide(layouts, "/laptop_only", outputsFromJSON(t, laptopOnly), "")
+
+	a = s.decide(layouts, "/laptop_only", outputsFromJSON(t, bothOn), "")
+	if a.kind != watchRestore || a.layout.Name != "External Only" {
+		t.Fatalf("monitor plugged later: got (%v, %q), want restore of External Only", a.kind, a.layout.Name)
+	}
+}
+
+func TestDecide_UserChoiceCancelsRestore(t *testing.T) {
+	layouts := testLayouts()
+	var s watchState
+
+	s.decide(layouts, "/ext_only", outputsFromJSON(t, panelOffOnly), "")
+	s.decide(layouts, "/laptop_only", outputsFromJSON(t, laptopOnly), "")
+
+	// The user picks External Right by hand before the monitor returns.
+	if a := s.decide(layouts, "/ext_right", outputsFromJSON(t, laptopOnly), ""); a.kind != watchNone {
+		t.Fatalf("user choice: got %v, want none", a.kind)
+	}
+	if a := s.decide(layouts, "/ext_right", outputsFromJSON(t, bothOn), ""); a.kind == watchRestore {
+		t.Fatal("restored a layout although the user had picked another one")
+	}
+}
+
+func TestDecide_NoRestoreWhenOutputsWereConnected(t *testing.T) {
+	// External Only with the monitor still connected but off: the screen is
+	// black, yet restoring External Only would make it black again.
+	layouts := testLayouts()
+	var s watchState
+	connectedButOff := `{"eDP-1":{"logical":null},"HDMI-A-2":{"logical":null}}`
+
+	a := s.decide(layouts, "/ext_only", outputsFromJSON(t, connectedButOff), "")
+	if a.kind != watchRecover || a.layout.Name != "External Right" {
+		t.Fatalf("got (%v, %q), want recover to External Right", a.kind, a.layout.Name)
+	}
+	if a := s.decide(layouts, "/ext_right", outputsFromJSON(t, bothOn), ""); a.kind != watchNone {
+		t.Fatalf("got %v, want none", a.kind)
+	}
+}
+
+func TestDecide_ReapplyWhenOutputReconnects(t *testing.T) {
+	layouts := append(testLayouts(), mirroredLayout())
+	var s watchState
+
+	s.decide(layouts, "/mirrored", outputsFromJSON(t, bothOn), "")
+
+	// Unplugged: the panel stays on, so there is nothing to recover.
+	if a := s.decide(layouts, "/mirrored", outputsFromJSON(t, laptopOnly), ""); a.kind != watchNone {
+		t.Fatalf("unplug: got %v, want none", a.kind)
+	}
+
+	a := s.decide(layouts, "/mirrored", outputsFromJSON(t, bothOn), "")
+	if a.kind != watchReapply || a.layout.Name != "Laptop Mirrored" {
+		t.Fatalf("replug: got (%v, %q), want reapply of Laptop Mirrored", a.kind, a.layout.Name)
+	}
+	if a := s.decide(layouts, "/mirrored", outputsFromJSON(t, bothOn), ""); a.kind != watchNone {
+		t.Fatalf("next check: got %v, want none (on-apply must run once)", a.kind)
+	}
+}
+
+func TestDecide_NoReapplyWithoutReconnection(t *testing.T) {
+	layouts := append(testLayouts(), mirroredLayout())
+	var s watchState
+
+	// Startup with everything connected: on-apply is not run again.
+	if a := s.decide(layouts, "/mirrored", outputsFromJSON(t, bothOn), ""); a.kind != watchNone {
+		t.Fatalf("startup: got %v, want none", a.kind)
+	}
+
+	// The external output turns off without being unplugged (monitor asleep,
+	// or niri reloading another layout): no reapply when it turns back on.
+	externalOff := `{"eDP-1":{"logical":{"x":0,"y":0}},"HDMI-A-2":{"logical":null}}`
+	s.decide(layouts, "/mirrored", outputsFromJSON(t, externalOff), "")
+	if a := s.decide(layouts, "/mirrored", outputsFromJSON(t, bothOn), ""); a.kind != watchNone {
+		t.Fatalf("output back on: got %v, want none", a.kind)
+	}
+}
+
+func TestDecide_ReapplyNeedsAHook(t *testing.T) {
+	layouts := testLayouts()
+	var s watchState
+
+	s.decide(layouts, "/ext_right", outputsFromJSON(t, laptopOnly), "")
+	if a := s.decide(layouts, "/ext_right", outputsFromJSON(t, bothOn), ""); a.kind != watchNone {
+		t.Fatalf("got %v, want none for a layout without on-apply", a.kind)
+	}
+}
