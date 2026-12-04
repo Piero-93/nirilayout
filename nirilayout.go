@@ -16,7 +16,7 @@ import (
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
 )
 
-const version = `nirilayout v0.5.0`
+const version = `nirilayout v0.5.1`
 
 //go:embed style.css
 var appStylesheet string

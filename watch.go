@@ -136,9 +136,11 @@ func pickSafeLayout(layouts []Layout, connected map[string]bool, fallback string
 }
 
 // RunWatch runs the recovery daemon until the process is killed. It reacts to
-// niri events (fast path) and a periodic poll (safety net), and whenever no
-// output is active it applies a safe layout so niri reloads and lights a screen
-// back up.
+// niri events (fast path) and a periodic poll (safety net). Whenever no output
+// is active it applies a safe layout so niri reloads and lights a screen back
+// up; when the outputs that were missing come back, it restores the layout the
+// safe one replaced, and it runs the active layout's on-apply hook again when
+// one of its outputs reconnects.
 func RunWatch(configDir string, layouts []Layout) error {
 	fallback := strings.TrimSpace(*fallbackFlag)
 	if fallback != "" {
@@ -159,48 +161,148 @@ func RunWatch(configDir string, layouts []Layout) error {
 
 	// Check once at startup so a boot with no external monitor recovers even
 	// before the first event or poll tick.
-	recoverScreen(configDir, layouts, fallback)
+	var state watchState
+	checkOutputs(&state, configDir, layouts, fallback)
 
 	for range trigger {
 		// Coalesce a burst of events into one check, and let niri settle.
 		time.Sleep(watchDebounce)
 		drain(trigger)
-		recoverScreen(configDir, layouts, fallback)
+		checkOutputs(&state, configDir, layouts, fallback)
 	}
 	return nil
 }
 
-// recoverScreen applies a safe layout when nothing is on screen. It is a no-op
-// while any output is active, and never rewrites the layout that is already
-// current, so a genuinely unrecoverable state (nothing connected) does not loop.
-func recoverScreen(configDir string, layouts []Layout, fallback string) {
+// watchState is what watch mode remembers between two checks.
+type watchState struct {
+	// connected is the set of connectors seen at the previous check, nil
+	// before the first one. Comparing it with the current set tells when an
+	// output has just been plugged back in.
+	connected map[string]bool
+
+	// restorePath is the layout that a safe layout replaced because some of
+	// its outputs were unplugged, and safePath the safe layout written in its
+	// place. Both are empty when there is nothing to restore.
+	restorePath string
+	safePath    string
+}
+
+// watchActionKind is what a check decided to do.
+type watchActionKind int
+
+const (
+	watchNone    watchActionKind = iota
+	watchNoSafe                  // black screen, but no layout can light it up
+	watchRecover                 // black screen: apply a safe layout
+	watchRestore                 // outputs are back: restore the layout a safe one replaced
+	watchReapply                 // an output of the active layout is back: run its on-apply again
+)
+
+type watchAction struct {
+	kind   watchActionKind
+	layout Layout
+}
+
+// decide looks at the outputs niri reports and the layout currently written
+// to nirilayout.kdl, updates the state and returns what to do. It has no side
+// effects besides the state, so it can be tested without niri.
+//
+// Plugging a monitor back in is detected as a connector that was missing at
+// the previous check and is present now. Outputs turning on and off without
+// being unplugged (a layout switch, a monitor going to sleep) leave the set of
+// connectors unchanged, so they never trigger a restore or an on-apply.
+func (s *watchState) decide(layouts []Layout, currentPath string, outputs map[string]niriOutput, fallback string) watchAction {
+	connected := connectedNames(outputs)
+	previous := s.connected
+	s.connected = connected
+	current, hasCurrent := findLayout(layouts, currentPath)
+
+	if !anyActive(outputs) {
+		safe, ok := pickSafeLayout(layouts, connected, fallback)
+		if !ok {
+			return watchAction{kind: watchNoSafe}
+		}
+		if currentPath == safe.Path {
+			// Already applied and still black: applying it again would not help.
+			return watchAction{}
+		}
+		// Remember what to go back to, but only when the screen went black
+		// because outputs of the layout were unplugged: restoring a layout
+		// whose outputs are all connected would just turn the screen black
+		// again. A second recovery keeps the layout of the first one.
+		if s.restorePath == "" && hasCurrent && len(missingOutputs(current, connected)) > 0 {
+			s.restorePath = currentPath
+		}
+		if s.restorePath != "" {
+			s.safePath = safe.Path
+		}
+		return watchAction{kind: watchRecover, layout: safe}
+	}
+
+	if s.restorePath != "" {
+		restore, ok := findLayout(layouts, s.restorePath)
+		switch {
+		case currentPath != s.safePath || !ok:
+			// The user picked another layout since the recovery: that choice wins.
+			s.restorePath, s.safePath = "", ""
+		case len(missingOutputs(restore, connected)) == 0:
+			s.restorePath, s.safePath = "", ""
+			return watchAction{kind: watchRestore, layout: restore}
+		}
+	}
+
+	if hasCurrent && current.OnApply != "" && previous != nil &&
+		len(missingOutputs(current, previous)) > 0 &&
+		len(missingOutputs(current, connected)) == 0 {
+		return watchAction{kind: watchReapply, layout: current}
+	}
+
+	return watchAction{}
+}
+
+// checkOutputs runs one watch-mode check and carries out what decide chose.
+func checkOutputs(state *watchState, configDir string, layouts []Layout, fallback string) {
 	outputs, err := niriOutputs()
 	if err != nil {
 		log.Printf("nirilayout: %v", err)
 		return
 	}
-	if anyActive(outputs) {
-		return
-	}
 
-	connected := connectedNames(outputs)
-	safe, ok := pickSafeLayout(layouts, connected, fallback)
-	if !ok {
-		log.Printf("nirilayout: no active output and no applicable layout (connected: %s)", strings.Join(sortedKeys(connected), ", "))
-		return
+	action := state.decide(layouts, CurrentLayoutPath(configDir, layouts), outputs, fallback)
+	switch action.kind {
+	case watchNoSafe:
+		log.Printf("nirilayout: no active output and no applicable layout (connected: %s)", strings.Join(sortedKeys(connectedNames(outputs)), ", "))
+	case watchRecover:
+		if err := WriteLayout(action.layout); err != nil {
+			log.Printf("nirilayout: failed to apply safe layout %q: %v", action.layout.Name, err)
+			return
+		}
+		log.Printf("nirilayout: no active output — applied safe layout %q", action.layout.Name)
+		runApplyHook(action.layout)
+	case watchRestore:
+		if err := WriteLayout(action.layout); err != nil {
+			log.Printf("nirilayout: failed to restore layout %q: %v", action.layout.Name, err)
+			return
+		}
+		log.Printf("nirilayout: outputs are back — restored layout %q", action.layout.Name)
+		runApplyHook(action.layout)
+	case watchReapply:
+		log.Printf("nirilayout: an output of %q is back — running its on-apply again", action.layout.Name)
+		runApplyHook(action.layout)
 	}
+}
 
-	if CurrentLayoutPath(configDir, layouts) == safe.Path {
-		// Already applied and still black — applying it again would not help.
-		return
+// findLayout returns the layout stored at path.
+func findLayout(layouts []Layout, path string) (Layout, bool) {
+	if path == "" {
+		return Layout{}, false
 	}
-
-	if err := WriteLayout(safe); err != nil {
-		log.Printf("nirilayout: failed to apply safe layout %q: %v", safe.Name, err)
-		return
+	for _, l := range layouts {
+		if l.Path == path {
+			return l, true
+		}
 	}
-	log.Printf("nirilayout: no active output — applied safe layout %q", safe.Name)
-	runApplyHook(safe)
+	return Layout{}, false
 }
 
 // pollLoop fires the trigger on a fixed interval, independent of niri events.

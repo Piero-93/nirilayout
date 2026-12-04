@@ -117,7 +117,9 @@ Global options, outside of any `output` block, apply to the layout as a whole.
 - **`//! on-apply "<command>"`**: A shell command to run once this layout is
   active. nirilayout waits for niri to turn the layout's outputs on, at their
   positions (up to 5 seconds), then starts the command in the background, so it
-  keeps running after the switcher closes. See [Run commands when a layout
+  keeps running after the switcher closes.
+  [Watch mode](#automatic-recovery-watch-mode) runs it again when one of the
+  layout's outputs is plugged back in. See [Run commands when a layout
   changes](#optional-run-commands-when-a-layout-changes).
 - **`//! on-leave "<command>"`**: A shell command to run when another layout
   replaces this one, before the new layout is written. nirilayout waits for it
@@ -338,8 +340,12 @@ When you switch layouts, nirilayout:
 Commands run with `sh -c`, so `~`, pipes and arguments work as in a shell.
 Selecting the layout that is already active runs both commands again, which
 restarts whatever `on-apply` started. [Watch mode](#automatic-recovery-watch-mode)
-runs them too when it applies a safe layout, so a mirror is closed when the
-monitor it was shown on goes away.
+runs them too when it applies a safe layout or restores the previous one. It
+also runs `on-apply` again when an output of the active layout is plugged back
+in, so a mirror that was closed when its monitor was unplugged starts again
+when the monitor returns. Write `on-apply` commands so that running them twice
+does no harm: a mirror script, for example, should do nothing if the copy is
+already open.
 
 ## Automatic recovery (watch mode)
 
@@ -376,6 +382,23 @@ nothing better is plugged in). To force a specific layout instead, name it with
 nirilayout --watch --fallback "Laptop Only"
 ```
 
+When the outputs that were unplugged come back, watch mode restores the layout
+the safe one replaced: unplug the monitor of an "external only" layout and plug
+it back in, and you are on "external only" again instead of staying on the
+laptop panel. This also works after booting without the monitor. If you pick
+another layout yourself in the meantime, that choice is kept. A layout is only
+restored when the screen went black because its outputs were unplugged: if they
+were all still connected (a monitor that stays connected while off, for
+example), restoring it would just turn the screen black again.
+
+Watch mode also runs the `on-apply` command of the active layout again when one
+of its outputs is plugged back in. See [Run commands when a layout
+changes](#optional-run-commands-when-a-layout-changes).
+
+Only plugging and unplugging counts: an output that turns off without being
+disconnected, such as a monitor going to sleep, does not trigger a restore or an
+`on-apply`.
+
 To have it always running, spawn it at niri startup:
 
 ```kdl
@@ -383,8 +406,9 @@ To have it always running, spawn it at niri startup:
 spawn-at-startup "nirilayout" "--watch"
 ```
 
-Watch mode never touches the screen while an output is already active, so it is
-safe to leave running alongside normal use of the GUI switcher.
+Apart from restoring a layout it replaced itself, watch mode never touches the
+screen while an output is already active, so it is safe to leave running
+alongside normal use of the GUI switcher.
 
 ## Command-line options
 
@@ -396,7 +420,7 @@ safe to leave running alongside normal use of the GUI switcher.
 | `-leftalign`  | Left-align the text in the search box. See [Search box alignment](#search-box-alignment).    |
 | `-dim-unavailable` | Dim layouts whose outputs are not all connected and make them unselectable. See [Skip layouts you cannot use right now](#optional-skip-layouts-you-cannot-use-right-now). |
 | `-hide-unavailable` | Leave those layouts out of the picker entirely. Takes precedence over `-dim-unavailable`. See [Skip layouts you cannot use right now](#optional-skip-layouts-you-cannot-use-right-now). |
-| `-watch`      | Run as a background daemon that recovers a black screen instead of showing the GUI. See [Automatic recovery](#automatic-recovery-watch-mode). |
+| `-watch`      | Run as a background daemon that recovers a black screen, and restores the previous layout when its outputs come back, instead of showing the GUI. See [Automatic recovery](#automatic-recovery-watch-mode). |
 | `-fallback <name>` | In watch mode, the layout to apply when no output is active. See [Automatic recovery](#automatic-recovery-watch-mode). |
 | `-identify`   | Show a card on every connected monitor with its name, resolution and scale, then exit. See [Identify your monitors](#identify-your-monitors). |
 | `-identify-on-open` | Also show those cards whenever the switcher opens. See [Identify your monitors](#identify-your-monitors). |
